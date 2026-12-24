@@ -25,7 +25,7 @@ describe("벌크선 항해 연료 소모량 계산", () => {
   test("기준 범위에 없는 DWT는 오류 발생", () => {
     expect(() =>
       calculateSeaFuelConsumption({
-        dwt: 45000,
+        dwt: 200001,
         distanceNm: 2500,
         speedKnots: 12.5,
       }),
@@ -193,8 +193,23 @@ describe("선형별 연료 소비량 프로파일", () => {
     expect(profile.fuelRates.seaMgoDaily).toBe(1.5);
   });
 
-  test("지원하지 않는 DWT는 null을 반환한다", () => {
-    expect(getBulkCarrierFuelProfile(45000)).toBeNull();
+  test.each([
+    [15000, "HANDYSIZE"],
+    [45000, "HANDYSIZE"],
+    [49999, "HANDYSIZE"],
+    [50000, "SUPRAMAX"],
+    [64999, "SUPRAMAX"],
+    [65000, "PANAMAX"],
+    [95000, "PANAMAX"],
+    [99999, "PANAMAX"],
+    [100000, "CAPESIZE"],
+    [200000, "CAPESIZE"],
+  ])("%i DWT의 선형은 %s이다", (dwt, expectedId) => {
+    expect(getBulkCarrierFuelProfile(dwt)?.id).toBe(expectedId);
+  });
+
+  test.each([14999, 200001])("지원 범위 밖인 %i DWT는 null을 반환한다", (dwt) => {
+    expect(getBulkCarrierFuelProfile(dwt)).toBeNull();
   });
 });
 
