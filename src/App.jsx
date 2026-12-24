@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { calculatePortCost } from "./calculators/portCostCalculator";
 import { formatDateTime, calculateBerthingHours } from "./utils/dateUtils";
 import { PILOTAGE_RATES } from "./data/pilotageRates";
@@ -141,6 +141,9 @@ function App() {
   // 결과 화면 탭
   const [activeTab, setActiveTab] = useState("PDA");
 
+  const portInputs = useRef(null);
+  const [invalidNumber, setInvalidNumber] = useState(false);
+
   // 입력값 공통 변경 함수
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
@@ -158,12 +161,33 @@ function App() {
       ...(name === "port" ? { pilotageRoute: "" } : {}),
     }));
 
+    clearPortResults();
+  };
+
+  const clearPortResults = () => {
     setResult(null);
     setPilotageResult(null);
     setBerthingSurchargeResult(null);
     setFinalPilotageResult(null); // 추가
     setPilotBoatResult(null);
     setTugboatResult(null);
+  };
+
+  const validatePortNumbers = () => {
+    // 미완성 숫자와 선택 항목의 정상적인 빈 값을 구분한다.
+    const invalid = Array.from(portInputs.current.querySelectorAll('input[type="number"]'))
+      .some(({ validity }) => validity.badInput || validity.rangeUnderflow);
+    setInvalidNumber(invalid);
+    if (invalid) clearPortResults();
+    return !invalid;
+  };
+
+  const handlePortInput = ({ target }) => {
+    if (target.type === "number") validatePortNumbers();
+  };
+
+  const handlePortApply = (next) => {
+    if (validatePortNumbers()) applyTransfer(next);
   };
 
   const berthHours = calculateBerthingHours(vessel.etb, vessel.etd);
@@ -182,6 +206,7 @@ function App() {
 
   // 항비 계산
   const handleCalculate = () => {
+    if (!validatePortNumbers()) return;
     // if (!vessel.vesselName.trim()) {
     //   alert("선박명을 입력해 주세요.");
     //   return;
@@ -350,7 +375,11 @@ function App() {
         <div className="mb-8 grid grid-cols-3 gap-1 text-xs sm:gap-2 sm:text-base">
           <button
             type="button"
-            onClick={() => setCalculatorTab("PORT")}
+            onClick={() => {
+              // 탭을 떠나면 숫자 입력란의 미완성 텍스트는 DOM과 함께 사라진다.
+              if (calculatorTab !== "PORT") setInvalidNumber(false);
+              setCalculatorTab("PORT");
+            }}
             className={`rounded-lg border px-1 py-3 font-semibold sm:px-3 ${
               calculatorTab === "PORT"
                 ? "border-blue-900 bg-blue-900 text-white"
@@ -394,7 +423,7 @@ function App() {
         </div>
 
         {calculatorTab === "PORT" && (
-          <>
+          <div ref={portInputs} onInput={handlePortInput}>
             {/* 제목 */}
             <h1 className="mb-2 text-2xl font-bold text-blue-900">
               INCHON, KOREA(KRINC) Port Cost Calculator
@@ -864,11 +893,17 @@ function App() {
           </p>
         </details> */}
 
+            {invalidNumber && (
+              <p role="alert" className="mt-4 text-sm text-red-700">
+                숫자 입력을 확인하세요. 0 이상의 숫자를 입력하거나 선택 항목을 비워 주세요.
+              </p>
+            )}
             {/* 계산 버튼 */}
             <button
               type="button"
+              disabled={invalidNumber}
               onClick={handleCalculate}
-              className="mt-8 w-full rounded-lg bg-blue-900 p-3 font-bold text-white hover:bg-blue-800"
+              className="mt-8 w-full rounded-lg bg-blue-900 p-3 font-bold text-white hover:bg-blue-800 disabled:opacity-50"
             >
               Calculate Port Charges
             </button>
@@ -1008,7 +1043,7 @@ function App() {
             )}
             {result && activeTab === "PDA" && (portSnapshot ? (
               <PortTransfer snapshot={portSnapshot} partial={!vessel.pilotageRoute}
-                voyage={voyage} onApply={applyTransfer}
+                voyage={voyage} onApply={handlePortApply}
                 settings={portSettings} setSettings={setPortSettings} />
             ) : <p role="alert">유효한 예상항비를 다시 계산하세요.</p>)}
             {pilotageResult && activeTab === "PILOTAGE" && (
@@ -1487,7 +1522,7 @@ function App() {
                 )}
               </>
             )}
-          </>
+          </div>
         )}
       </div>
     </div>
