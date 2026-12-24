@@ -1,3 +1,4 @@
+import { describe, expect, test } from "vitest";
 import {
   calculatePilotage,
   calculateRoundTripPilotage,
@@ -8,205 +9,158 @@ import {
   calculateTimeSurcharge,
   calculateDangerousCargoSurcharge,
 } from "./pilotageCalculator.js";
-// 인천항 북항 도선 테스트
-const result = calculatePilotage({
-  port: "INCHEON",
-  route: "PALMI_NORTH_PORT",
-  grt: 20000,
-  draft: 10,
-});
 
-console.log("=== Pilotage Calculation Test ===");
-console.log("기본료:", result.baseRate);
-console.log("GT 초과 단위:", result.extraGtUnits);
-console.log("Draft 초과 단위:", result.extraDraftUnits);
-console.log("GT 초과료:", result.gtSurcharge);
-console.log("Draft 초과료:", result.draftSurcharge);
-console.log("도선료 소계:", result.subtotal);
-
-// 입항 / 출항 도선료 테스트
-const roundTripResult = calculateRoundTripPilotage({
+const voyage = {
   port: "INCHEON",
   pilotageRoute: "PALMI_NORTH_PORT",
   grt: 20000,
   arrivalDraft: 10,
   departureDraft: 6,
+};
+
+// pilotageRates.js 북항 163,940원, 항내이동 97,800원.
+// GT 초과 19단위, 흘수 초과 입항 24단위 / 출항 10단위로 각각 530%, 390%.
+describe("인천 북항 도선료", () => {
+  test("입항 기본료와 GT·흘수 초과료", () => {
+    expect(calculatePilotage({
+      port: "INCHEON",
+      route: "PALMI_NORTH_PORT",
+      grt: 20000,
+      draft: 10,
+    })).toMatchObject({
+      baseRate: 163940,
+      extraGtUnits: 19,
+      extraDraftUnits: 24,
+      gtSurcharge: 311486,
+      draftSurcharge: 393456,
+      subtotal: 868882,
+    });
+  });
+
+  test("입출항 흘수별 소계와 왕복 합계", () => {
+    expect(calculateRoundTripPilotage(voyage)).toMatchObject({
+      arrival: { subtotal: 868882 },
+      departure: { extraDraftUnits: 10, draftSurcharge: 163940, subtotal: 639366 },
+      subtotal: 1508248,
+      totalPilotageFee: 1508248,
+    });
+  });
+
+  test("1,000GT, 흘수 3m는 편도마다 최저 도선료 적용", () => {
+    const result = calculateRoundTripPilotage({
+      ...voyage,
+      grt: 1000,
+      arrivalDraft: 3,
+      departureDraft: 3,
+    });
+    expect(result).toMatchObject({
+      arrival: { subtotal: 163940, pilotageFee: 270000 },
+      departure: { subtotal: 163940, pilotageFee: 270000 },
+      totalPilotageFee: 540000,
+    });
+  });
+
+  test("접안 가산료는 항내이동요금의 30%", () => {
+    const result = calculateBerthingSurcharge({
+      port: "INCHEON",
+      grt: 20000,
+      draft: 10,
+    });
+    expect(result).toMatchObject({ movementFee: 518340, surcharge: 155502 });
+  });
+
+  test.each([
+    ["기본 접·이안", {}, 381420, 114426, 269928],
+    ["접안만", { arrivalBerthing: true, departureUnberthing: false }, 0, 0, 155502],
+  ])("%s 가산료", (_, options, movementFee, surcharge, totalSurcharge) => {
+    const result = calculateRoundTripBerthingSurcharge({ ...voyage, ...options });
+    expect(result).toMatchObject({
+      arrival: { movementFee: 518340, surcharge: 155502 },
+      departure: { movementFee, surcharge },
+      totalSurcharge,
+    });
+  });
+
+  test("접안 가산료 합산 후 최저 도선료 적용", () => {
+    const result = calculateFinalPilotageFee({
+      basicPilotage: 200000,
+      berthingSurcharge: 60000,
+    });
+    expect(result).toMatchObject({
+      calculatedFee: 260000,
+      minimumFee: 270000,
+      finalFee: 270000,
+    });
+  });
+
+  test.each([
+    ["평일 주간", {}, 0],
+    ["야간", { isNight: true }, 434441],
+    ["공휴일 주간", { isHoliday: true }, 260664],
+    ["공휴일 야간", { isHoliday: true, isNight: true }, 434441],
+  ])("%s 시간 할증", (_, options, expected) => {
+    const result = calculateTimeSurcharge({ basicPilotage: 868882, ...options });
+    expect(result.surcharge).toBe(expected);
+  });
+
+  test.each([
+    [true, 173776],
+    [false, 0],
+  ])("위험물 여부 %s에 따른 할증", (isDangerousCargo, expected) => {
+    const result = calculateDangerousCargoSurcharge({
+      basicPilotage: 868882,
+      isDangerousCargo,
+    });
+    expect(result.surcharge).toBe(expected);
+  });
 });
 
-console.log("\n=== Round Trip Pilotage Test ===");
-console.log("입항 도선료:", roundTripResult.arrival.subtotal);
-console.log("출항 도선료:", roundTripResult.departure.subtotal);
-console.log("왕복 도선료 합계:", roundTripResult.subtotal);
+describe("인천 북항 접·이안 포함 최종 도선료", () => {
+  const trip = { ...voyage, arrivalBerthing: true, departureUnberthing: true };
 
-const minimumFeeTest = calculateRoundTripPilotage({
-  port: "INCHEON",
-  pilotageRoute: "PALMI_NORTH_PORT",
-  grt: 1000,
-  arrivalDraft: 3,
-  departureDraft: 3,
+  test("일반 왕복", () => {
+    expect(calculateFinalRoundTripPilotage(trip)).toMatchObject({
+      arrival: { finalFee: 1024384 },
+      departure: { finalFee: 753792 },
+      totalFinalPilotageFee: 1778176,
+    });
+  });
+
+  test("입항 야간 50%, 출항 공휴일 30% 할증", () => {
+    const result = calculateFinalRoundTripPilotage({
+      ...trip,
+      arrivalNight: true,
+      arrivalHoliday: false,
+      departureNight: false,
+      departureHoliday: true,
+    });
+    expect(result).toMatchObject({
+      arrivalTime: { surcharge: 434441 },
+      departureTime: { surcharge: 191809 },
+      totalTimeSurcharge: 626250,
+      arrival: { finalFee: 1458825 },
+      departure: { finalFee: 945601 },
+      totalFinalPilotageFee: 2404426,
+    });
+  });
+
+  test("입항에만 위험물 20% 할증", () => {
+    const result = calculateFinalRoundTripPilotage({
+      ...trip,
+      arrivalNight: false,
+      arrivalHoliday: false,
+      departureNight: false,
+      departureHoliday: false,
+      arrivalDangerousCargo: true,
+      departureDangerousCargo: false,
+    });
+    expect(result).toMatchObject({
+      arrivalDangerous: { surcharge: 173776 },
+      departureDangerous: { surcharge: 0 },
+      totalDangerousSurcharge: 173776,
+      arrival: { finalFee: 1198160 },
+      departure: { finalFee: 753792 },
+      totalFinalPilotageFee: 1951952,
+    });
+  });
 });
-
-console.log("\n=== Minimum Pilotage Fee Test ===");
-console.log("입항 도선료:", minimumFeeTest.arrival.pilotageFee);
-console.log("출항 도선료:", minimumFeeTest.departure.pilotageFee);
-console.log("왕복 최저 도선료 적용 합계:", minimumFeeTest.totalPilotageFee);
-
-// 접·이안 가산료 계산 테스트
-const berthingTest = calculateBerthingSurcharge({
-  port: "INCHEON",
-  grt: 20000,
-  draft: 10,
-});
-
-console.log("\n=== Berthing Surcharge Test ===");
-console.log("항내이동요금:", berthingTest.movementFee);
-console.log("접·이안 가산료 (30%):", berthingTest.surcharge);
-
-// 입항 접안 / 출항 이안 가산료 테스트
-const roundTripBerthingTest = calculateRoundTripBerthingSurcharge({
-  port: "INCHEON",
-  grt: 20000,
-  arrivalDraft: 10,
-  departureDraft: 6,
-});
-
-console.log("\n=== Round Trip Berthing Surcharge Test ===");
-console.log("입항 접안 가산료:", roundTripBerthingTest.arrival.surcharge);
-console.log("출항 이안 가산료:", roundTripBerthingTest.departure.surcharge);
-console.log("접·이안 가산료 합계:", roundTripBerthingTest.totalSurcharge);
-
-// 입항 접안만 선택한 경우
-const checkboxTest = calculateRoundTripBerthingSurcharge({
-  port: "INCHEON",
-  grt: 20000,
-  arrivalDraft: 10,
-  departureDraft: 6,
-  arrivalBerthing: true,
-  departureUnberthing: false,
-});
-
-console.log("\n=== Berthing Checkbox Test ===");
-console.log("입항 접안:", checkboxTest.arrival.surcharge);
-console.log("출항 이안:", checkboxTest.departure.surcharge);
-console.log("가산료 합계:", checkboxTest.totalSurcharge);
-
-// 최저 도선료 적용 순서 검증
-const finalFeeTest = calculateFinalPilotageFee({
-  basicPilotage: 200000,
-  berthingSurcharge: 60000,
-});
-
-console.log("\n=== Final Pilotage Fee Test ===");
-console.log("가산료 포함 금액:", finalFeeTest.calculatedFee);
-console.log("최저 도선료:", finalFeeTest.minimumFee);
-console.log("최종 도선료:", finalFeeTest.finalFee);
-
-const finalRoundTripTest = calculateFinalRoundTripPilotage({
-  port: "INCHEON",
-  pilotageRoute: "PALMI_NORTH_PORT",
-  grt: 20000,
-  arrivalDraft: 10,
-  departureDraft: 6,
-  arrivalBerthing: true,
-  departureUnberthing: true,
-});
-
-console.log("\n=== Final Round Trip Pilotage Test ===");
-console.log("입항 최종 도선료:", finalRoundTripTest.arrival.finalFee);
-console.log("출항 최종 도선료:", finalRoundTripTest.departure.finalFee);
-console.log("왕복 최종 도선료:", finalRoundTripTest.totalFinalPilotageFee);
-
-// 야간 / 공휴일 할증 테스트
-const basicPilotage = 868882;
-
-// 일반 주간
-const normalTest = calculateTimeSurcharge({
-  basicPilotage,
-});
-
-// 야간
-const nightTest = calculateTimeSurcharge({
-  basicPilotage,
-  isNight: true,
-});
-
-// 공휴일 주간
-const holidayTest = calculateTimeSurcharge({
-  basicPilotage,
-  isHoliday: true,
-});
-
-// 공휴일 야간
-const holidayNightTest = calculateTimeSurcharge({
-  basicPilotage,
-  isNight: true,
-  isHoliday: true,
-});
-
-console.log("\n=== Time Surcharge Test ===");
-console.log("일반 주간:", normalTest.surcharge);
-console.log("야간:", nightTest.surcharge);
-console.log("공휴일 주간:", holidayTest.surcharge);
-console.log("공휴일 야간:", holidayNightTest.surcharge);
-
-const timeRoundTripTest = calculateFinalRoundTripPilotage({
-  port: "INCHEON",
-  pilotageRoute: "PALMI_NORTH_PORT",
-  grt: 20000,
-  arrivalDraft: 10,
-  departureDraft: 6,
-  arrivalBerthing: true,
-  departureUnberthing: true,
-  arrivalNight: true,
-  arrivalHoliday: false,
-  departureNight: false,
-  departureHoliday: true,
-});
-
-console.log("\n=== Time Surcharge Round Trip Test ===");
-console.log("입항 야간 할증료:", timeRoundTripTest.arrivalTime.surcharge);
-console.log("출항 공휴일 할증료:", timeRoundTripTest.departureTime.surcharge);
-console.log("입항 최종 도선료:", timeRoundTripTest.arrival.finalFee);
-console.log("출항 최종 도선료:", timeRoundTripTest.departure.finalFee);
-console.log("왕복 최종 도선료:", timeRoundTripTest.totalFinalPilotageFee);
-
-const dangerousCargoTest = calculateDangerousCargoSurcharge({
-  basicPilotage: 868882,
-  isDangerousCargo: true,
-});
-
-const normalCargoTest = calculateDangerousCargoSurcharge({
-  basicPilotage: 868882,
-  isDangerousCargo: false,
-});
-
-console.log("\n=== Dangerous Cargo Surcharge Test ===");
-console.log("위험물 할증 적용:", dangerousCargoTest.surcharge);
-console.log("위험물 할증 미적용:", normalCargoTest.surcharge);
-
-const dangerousRoundTripTest = calculateFinalRoundTripPilotage({
-  port: "INCHEON",
-  pilotageRoute: "PALMI_NORTH_PORT",
-  grt: 20000,
-  arrivalDraft: 10,
-  departureDraft: 6,
-  arrivalBerthing: true,
-  departureUnberthing: true,
-  arrivalNight: false,
-  arrivalHoliday: false,
-  departureNight: false,
-  departureHoliday: false,
-  arrivalDangerousCargo: true,
-  departureDangerousCargo: false,
-});
-
-console.log("\n=== Dangerous Cargo Round Trip Test ===");
-console.log(
-  "입항 위험물 할증:",
-  dangerousRoundTripTest.arrivalDangerous.surcharge,
-);
-console.log(
-  "출항 위험물 할증:",
-  dangerousRoundTripTest.departureDangerous.surcharge,
-);
-console.log("왕복 도선료:", dangerousRoundTripTest.totalFinalPilotageFee);
