@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { calculatePortCost } from "./calculators/portCostCalculator";
 import { formatDateTime, calculateBerthingHours } from "./utils/dateUtils";
 import { PILOTAGE_RATES } from "./data/pilotageRates";
@@ -8,6 +8,8 @@ import { calculateFinalRoundTripPilotage } from "./calculators/pilotageCalculato
 import { calculateRoundTripPilotBoatFee } from "./calculators/pilotBoatCalculator.js";
 import { calculateRoundTripTugboatFee } from "./calculators/tugboatCalculator.js";
 import { calculateAnchorageDues } from "./calculators/anchorageCalculator";
+import { capturePortResult, convertPortCostToUSD, createPortTransfer } from "./calculators/voyageTransfer";
+import VoyageProfitCalculator, { TransferReview } from "./components/VoyageProfitCalculator";
 import FuelCalculator from "./components/FuelCalculator";
 
 function formatAnchorageTime(hours) {
@@ -18,7 +20,65 @@ function formatAnchorageTime(hours) {
   return `${h}시간 ${m}분`;
 }
 
+function PortTransfer({ snapshot, partial, voyage, onApply, settings, setSettings }) {
+  const { target, rate } = settings;
+  let amount;
+  let transfer;
+  let error;
+  try {
+    amount = convertPortCostToUSD(snapshot.amountKRW, rate);
+    if (target) transfer = createPortTransfer(snapshot, target, rate);
+  } catch {
+    error = "1 USD당 원화 환율을 0보다 큰 숫자로 입력하세요.";
+  }
+
+  return (
+    <section className="mt-6 rounded-xl border border-blue-200 bg-blue-50 p-4 sm:p-5">
+      <h3 className="text-lg font-bold text-blue-900">Transfer to Voyage P&amp;L</h3>
+      <p className="mt-1 text-sm text-slate-600">
+        PDA · KRW {snapshot.amountKRW.toLocaleString("en-US")}
+        {!snapshot.anchorageIncluded && " · 정박료 미포함"}
+      </p>
+      <div className="my-4 grid gap-3 sm:grid-cols-2">
+        <label className="text-sm font-semibold">Exchange Rate · KRW per USD
+          <input name="exchangeRate" inputMode="decimal" placeholder="1 USD = ? KRW"
+            value={rate} onChange={(e) => setSettings({ ...settings, rate: e.target.value })}
+            className="mt-1 w-full rounded border border-slate-300 bg-white p-3 text-base" />
+        </label>
+        <div className="text-sm">Converted Port Cost
+          <div className="mt-2 break-all text-xl font-bold text-blue-900">
+            {amount == null ? "—" : "USD " + amount.toLocaleString("en-US", {
+              minimumFractionDigits: 2, maximumFractionDigits: 2,
+            })}
+          </div>
+        </div>
+      </div>
+      {rate && error && <p role="alert" className="mb-3 text-sm text-red-700">{error}</p>}
+      <fieldset className="flex flex-wrap gap-x-6 gap-y-2">
+        <legend className="mb-2 text-sm font-semibold">Apply to</legend>
+        {["loadingPortCost", "dischargingPortCost"].map((key) => (
+          <label key={key}>
+            <input type="radio" name="portTarget" value={key} checked={target === key}
+              onChange={() => setSettings({ ...settings, target: key })} />
+            {key === "loadingPortCost" ? " Loading Port Cost" : " Discharging Port Cost"}
+          </label>
+        ))}
+      </fieldset>
+      <TransferReview {...{ voyage, transfer, snapshot, partial, onApply }} />
+    </section>
+  );
+}
+
 function App() {
+  const [voyage, setVoyage] = useState({ form: {}, origins: {}, result: null, error: null });
+  const [portSettings, setPortSettings] = useState({ rate: "", target: "" });
+
+  function applyTransfer(next) {
+    setVoyage(next);
+    setCalculatorTab("VOYAGE");
+    window.scrollTo(0, 0);
+  }
+
   // 선박 정보 및 항비 입력값
   const [vessel, setVessel] = useState({
     vesselName: "",
@@ -81,6 +141,9 @@ function App() {
   // 결과 화면 탭
   const [activeTab, setActiveTab] = useState("PDA");
 
+  const portInputs = useRef(null);
+  const [invalidNumber, setInvalidNumber] = useState(false);
+
   // 입력값 공통 변경 함수
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
@@ -98,12 +161,33 @@ function App() {
       ...(name === "port" ? { pilotageRoute: "" } : {}),
     }));
 
+    clearPortResults();
+  };
+
+  const clearPortResults = () => {
     setResult(null);
     setPilotageResult(null);
     setBerthingSurchargeResult(null);
     setFinalPilotageResult(null); // 추가
     setPilotBoatResult(null);
     setTugboatResult(null);
+  };
+
+  const validatePortNumbers = () => {
+    // 미완성 숫자와 선택 항목의 정상적인 빈 값을 구분한다.
+    const invalid = Array.from(portInputs.current.querySelectorAll('input[type="number"]'))
+      .some(({ validity }) => validity.badInput || validity.rangeUnderflow);
+    setInvalidNumber(invalid);
+    if (invalid) clearPortResults();
+    return !invalid;
+  };
+
+  const handlePortInput = ({ target }) => {
+    if (target.type === "number") validatePortNumbers();
+  };
+
+  const handlePortApply = (next) => {
+    if (validatePortNumbers()) applyTransfer(next);
   };
 
   const berthHours = calculateBerthingHours(vessel.etb, vessel.etd);
@@ -122,6 +206,7 @@ function App() {
 
   // 항비 계산
   const handleCalculate = () => {
+    if (!validatePortNumbers()) return;
     // if (!vessel.vesselName.trim()) {
     //   alert("선박명을 입력해 주세요.");
     //   return;
@@ -234,6 +319,15 @@ function App() {
       totalPilotBoatFee +
       totalTugboatFee
     : 0;
+  const portSnapshot = useMemo(() => {
+    if (!result) return null;
+    try {
+      return capturePortResult(result, totalEstimatedCost);
+    } catch {
+      return null;
+    }
+  }, [result, totalEstimatedCost]);
+
   const handleCalculateAnchorage = () => {
     try {
       if (!anchorage.start || !anchorage.end) {
@@ -278,11 +372,15 @@ function App() {
     <div className="min-h-screen bg-slate-100 px-2 py-4 sm:px-6 sm:py-8">
       <div className="mx-auto w-full min-w-0 max-w-4xl rounded-xl bg-white p-3 shadow-lg sm:p-6">
         {/* 최상위 계산기 선택 탭 */}
-        <div className="mb-8 grid grid-cols-2 gap-2">
+        <div className="mb-8 grid grid-cols-3 gap-1 text-xs sm:gap-2 sm:text-base">
           <button
             type="button"
-            onClick={() => setCalculatorTab("PORT")}
-            className={`rounded-lg border p-3 font-semibold ${
+            onClick={() => {
+              // 탭을 떠나면 숫자 입력란의 미완성 텍스트는 DOM과 함께 사라진다.
+              if (calculatorTab !== "PORT") setInvalidNumber(false);
+              setCalculatorTab("PORT");
+            }}
+            className={`rounded-lg border px-1 py-3 font-semibold sm:px-3 ${
               calculatorTab === "PORT"
                 ? "border-blue-900 bg-blue-900 text-white"
                 : "border-gray-300 bg-white text-gray-600 hover:bg-gray-100"
@@ -294,7 +392,7 @@ function App() {
           <button
             type="button"
             onClick={() => setCalculatorTab("FUEL")}
-            className={`rounded-lg border p-3 font-semibold ${
+            className={`rounded-lg border px-1 py-3 font-semibold sm:px-3 ${
               calculatorTab === "FUEL"
                 ? "border-blue-900 bg-blue-900 text-white"
                 : "border-gray-300 bg-white text-gray-600 hover:bg-gray-100"
@@ -302,12 +400,30 @@ function App() {
           >
             Fuel Estimator
           </button>
+
+          <button
+            type="button"
+            onClick={() => setCalculatorTab("VOYAGE")}
+            className={`rounded-lg border px-1 py-3 font-semibold sm:px-3 ${
+              calculatorTab === "VOYAGE"
+                ? "border-blue-900 bg-blue-900 text-white"
+                : "border-gray-300 bg-white text-gray-600 hover:bg-gray-100"
+            }`}
+          >
+            Voyage P&amp;L
+          </button>
         </div>
 
-        {calculatorTab === "FUEL" && <FuelCalculator />}
+        <div hidden={calculatorTab !== "VOYAGE"}>
+          <VoyageProfitCalculator voyage={voyage} onChange={setVoyage} />
+        </div>
+
+        <div hidden={calculatorTab !== "FUEL"}>
+          <FuelCalculator voyage={voyage} onApply={applyTransfer} />
+        </div>
 
         {calculatorTab === "PORT" && (
-          <>
+          <div ref={portInputs} onInput={handlePortInput}>
             {/* 제목 */}
             <h1 className="mb-2 text-2xl font-bold text-blue-900">
               INCHON, KOREA(KRINC) Port Cost Calculator
@@ -777,11 +893,17 @@ function App() {
           </p>
         </details> */}
 
+            {invalidNumber && (
+              <p role="alert" className="mt-4 text-sm text-red-700">
+                숫자 입력을 확인하세요. 0 이상의 숫자를 입력하거나 선택 항목을 비워 주세요.
+              </p>
+            )}
             {/* 계산 버튼 */}
             <button
               type="button"
+              disabled={invalidNumber}
               onClick={handleCalculate}
-              className="mt-8 w-full rounded-lg bg-blue-900 p-3 font-bold text-white hover:bg-blue-800"
+              className="mt-8 w-full rounded-lg bg-blue-900 p-3 font-bold text-white hover:bg-blue-800 disabled:opacity-50"
             >
               Calculate Port Charges
             </button>
@@ -909,7 +1031,7 @@ function App() {
                 </div>
                 {!vessel.pilotageRoute && (
                   <p className="mt-2 text-sm text-amber-700">
-                    ※ 도선료, 도선선료 및 예선료가 제외된 부분 예상항비입니다.
+                    ※ 도선 구간 미선택으로 일부 비용이 미산출된 부분 예상항비입니다. 수동 입력 금액은 포함됩니다.
                   </p>
                 )}
 
@@ -919,6 +1041,11 @@ function App() {
                 </p>
               </div>
             )}
+            {result && activeTab === "PDA" && (portSnapshot ? (
+              <PortTransfer snapshot={portSnapshot} partial={!vessel.pilotageRoute}
+                voyage={voyage} onApply={handlePortApply}
+                settings={portSettings} setSettings={setPortSettings} />
+            ) : <p role="alert">유효한 예상항비를 다시 계산하세요.</p>)}
             {pilotageResult && activeTab === "PILOTAGE" && (
               <div className="mt-6 rounded-lg border border-blue-200 bg-blue-50 p-5">
                 <h3 className="mb-4 text-lg font-bold">
@@ -1395,7 +1522,7 @@ function App() {
                 )}
               </>
             )}
-          </>
+          </div>
         )}
       </div>
     </div>
